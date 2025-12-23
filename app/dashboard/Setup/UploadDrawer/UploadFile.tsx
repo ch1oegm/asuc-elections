@@ -16,43 +16,83 @@ const UploadFile = ({ setFilelist }: IProps) => {
     const [filebody, setFilebody] = useState<any>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [isUploadSuccess, setIsUploadSuccess] = useState(0); // 1: success; 2: error
+    const [uploadedName, setUploadedName] = useState("");
+    const [uploadError, setUploadError] = useState("");
+
 
     const handleUploadFile = async () => {
         setIsLoading(true);
-
-        if (filename.length === 0) {
-            setIsLoading(false);
+        setIsUploadSuccess(0);
+        setUploadError("");
+        setUploadedName("");
+      
+        try {
+          const cleanName = filename.trim();
+          if (cleanName.length === 0) {
             alert("Please enter filename!");
             return;
-        }
-
-        if (!filebody || filebody.type !== "text/csv") {
-            setIsLoading(false);
+          }
+      
+          if (!filebody) {
             alert("Please select a CSV file!");
             return;
-        }
-
-        // Upload to bucket
-        const { data, error } = await supabase.storage
+          }
+      
+          // Safari can report CSV as application/vnd.ms-excel or even empty
+          const isCsv =
+            filebody.type === "text/csv" ||
+            filebody.type === "application/vnd.ms-excel" ||
+            filebody.name.toLowerCase().endsWith(".csv");
+      
+          if (!isCsv) {
+            alert("Please select a CSV file!");
+            return;
+          }
+      
+          // Ensure base ends with .csv
+          const baseName = cleanName.toLowerCase().endsWith(".csv")
+            ? cleanName
+            : `${cleanName}.csv`;
+      
+          // Auto-unique object name: prefix + timestamp + random suffix
+          const ts = new Date().toISOString().replace(/[:.]/g, "-");
+          const rand = Math.random().toString(36).slice(2, 8);
+          const objectName = `${ts}-${rand}-${baseName}`;
+      
+          // 1) Upload to bucket
+          const { data, error } = await supabase.storage
             .from("electionresults")
-            .upload(`${filename}`, filebody, {
-                cacheControl: "3600",
-                upsert: false,
+            .upload(objectName, filebody, {
+              cacheControl: "3600",
+              upsert: false, // not needed anymore because we make it unique
             });
-
-        // Insert to table
-        const { error: err } = await supabase
+      
+          if (error) {
+            console.error("Storage upload error:", error);
+            setUploadError(error.message ?? "Storage upload failed");
+            setIsUploadSuccess(2);
+            return;
+          }
+      
+          // 2) Insert to table
+          const { error: err } = await supabase
             .from("permissions")
-            .insert({ filename: filename });
-
-        setIsLoading(false);
-
-        if (error || err) setIsUploadSuccess(2);
-        else {
-            setIsUploadSuccess(1);
-            getFiles();
+            .insert({ filename: objectName });
+      
+          if (err) {
+            console.error("Permissions insert error:", err);
+            setUploadError(err.message ?? "Database insert failed");
+            setIsUploadSuccess(2);
+            return;
+          }
+      
+        setUploadedName(objectName);
+        setIsUploadSuccess(1);
+        getFiles();
+        } finally {
+          setIsLoading(false);
         }
-    };
+      };
 
     const getFiles = async () => {
         const { data, error } = await supabase.storage
@@ -76,19 +116,19 @@ const UploadFile = ({ setFilelist }: IProps) => {
                 />
                 <Input
                     type="file"
+                    accept=".csv,text/csv"
                     onChange={(e) =>
                         e.target.files && setFilebody(e.target.files[0])
                     }
                 />
                 {isUploadSuccess === 1 && (
                     <p className="text-green-400">
-                        {filename} successfully uploaded!
+                        Uploaded as {uploadedName}
                     </p>
                 )}
                 {isUploadSuccess === 2 && (
                     <p className="text-red-400">
-                        Upload failed... Perhaps you've uploaded a file named{" "}
-                        {filename} before.
+                        Upload failed: {uploadError}
                     </p>
                 )}
                 <Button
